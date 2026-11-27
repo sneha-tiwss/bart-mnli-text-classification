@@ -31,8 +31,6 @@ Users can provide their own candidate labels without task-specific model trainin
 ```text
 bart-mnli-text-classification/
 ├── .gitignore
-├── .vscode/
-│   └── settings.json
 ├── text_classifier/
 │   ├── __init__.py
 │   ├── classifier.py
@@ -172,7 +170,6 @@ These values demonstrate how candidate-label design can affect zero-shot predict
 ## Future Improvements
 
 - Add a larger and more diverse evaluation dataset.
-- Implement a command-line interface in `main.py`.
 - Add performance benchmarking and runtime comparison.
 - Add more robust evaluation metrics, such as precision, recall, confusion matrices, and macro or weighted averages.
 - Enhance the command-line interface with additional configuration options and more flexible input/output handling.
