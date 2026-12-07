@@ -1,4 +1,3 @@
-import math
 from unittest.mock import Mock, patch
 
 import pytest
@@ -171,57 +170,75 @@ def test_format_result():
             "scores": [0.1234, 0.1, 0.5678],
         },
     )
+    assert formatted.startswith("Original review:\nA\n\nPredicted labels:\n")
     assert "- A: 0.1234" in formatted
     assert "- B: 0.1000" in formatted
     assert "- C: 0.5678" in formatted
 
 
-@pytest.mark.parametrize(
-    ("labels", "scores"),
-    [(["A", "B"], [0.8]), (["A"], [0.8, 0.2])],
-)
-def test_format_result_rejects_mismatched_label_and_score_counts(labels, scores):
-    with pytest.raises(ValueError, match="mismatched label and score counts"):
-        format_result("Review", {"sequence": "Review", "labels": labels, "scores": scores})
+def test_format_result_displays_supplied_review_not_cleaned_sequence():
+    review = "Battery   drains\nquickly"
+
+    formatted = format_result(
+        review,
+        {
+            "sequence": "Battery drains quickly",
+            "labels": ["Battery", "Delivery"],
+            "scores": [0.8, 0.2],
+        },
+    )
+
+    assert formatted.startswith(f"Original review:\n{review}\n\nPredicted labels:\n")
+    assert "Battery drains quickly" not in formatted
 
 
-@pytest.mark.parametrize(
-    "labels",
-    [["A", ""], ["A", "   "], ["A", 42]],
-)
-def test_format_result_rejects_invalid_labels(labels):
-    scores = [0.8] * len(labels)
-    with pytest.raises(ValueError, match="invalid label|non-empty string"):
-        format_result("Review", {"sequence": "Review", "labels": labels, "scores": scores})
+@patch("main.ZeroShotTextClassifier")
+def test_labels_containing_commas_are_split(mock_classifier_class):
+    classifier = Mock()
+    classifier.classify.return_value = {
+        "sequence": "Review",
+        "labels": ["Price", "value", "Delivery"],
+        "scores": [0.5, 0.3, 0.2],
+    }
+    mock_classifier_class.return_value = classifier
+
+    exit_code = main(["--text", "Review", "--labels", "Price, value", "Delivery"])
+
+    assert exit_code == 0
+    classifier.classify.assert_called_once_with(
+        "Review",
+        ["Price", "value", "Delivery"],
+        multi_label=False,
+    )
 
 
-@pytest.mark.parametrize(
-    "scores",
-    [[0.8, "high"], [0.8, None], [0.8, True], [0.8, math.nan], [0.8, math.inf], [0.8, -math.inf], [10**400, 0.1]],
-)
-def test_format_result_rejects_invalid_scores(scores):
-    with pytest.raises(ValueError, match="invalid score|every score must be finite"):
-        format_result("Review", {"sequence": "Review", "labels": ["A", "B"], "scores": scores})
+def test_help_explains_that_labels_cannot_contain_commas(capsys):
+    main(["--help"])
+
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "Commas always separate candidate labels" in help_text
+    assert "a label cannot contain a comma" in help_text
 
 
-@pytest.mark.parametrize(
-    ("labels", "scores", "message"),
-    [([], [], "labels.*must not be empty"), (["A"], [], "scores.*must not be empty")],
-)
-def test_format_result_rejects_empty_lists(labels, scores, message):
-    with pytest.raises(ValueError, match=message):
-        format_result("Review", {"sequence": "Review", "labels": labels, "scores": scores})
+@patch("builtins.input", side_effect=KeyboardInterrupt)
+def test_ctrl_c_returns_130(mock_input, capsys):
+    exit_code = main([])
+
+    captured = capsys.readouterr()
+    assert exit_code == 130
+    assert "Operation cancelled by the user." in captured.err
+    assert captured.out == ""
 
 
-@pytest.mark.parametrize("sequence", [None, 42, ["Review"]])
-def test_format_result_rejects_invalid_sequence(sequence):
-    with pytest.raises(ValueError, match="invalid sequence"):
-        format_result("Review", {"sequence": sequence, "labels": ["A", "B"], "scores": [0.8, 0.2]})
+@patch("builtins.input", side_effect=EOFError)
+def test_end_of_input_returns_2(mock_input, capsys):
+    exit_code = main([])
 
-
-def test_format_result_rejects_missing_sequence():
-    with pytest.raises(ValueError, match="missing sequence"):
-        format_result("Review", {"labels": ["A", "B"], "scores": [0.8, 0.2]})
+    captured = capsys.readouterr()
+    assert exit_code == 2
+    assert "Error: no input provided" in captured.err
+    assert "cancelled" not in captured.err
+    assert captured.out == ""
 
 
 def test_invalid_cli_arguments(capsys):

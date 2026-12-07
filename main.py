@@ -1,10 +1,9 @@
 """Command-line interface for BART-MNLI zero-shot text classification."""
 
 import argparse
-import math
 import sys
 from collections.abc import Sequence
-from numbers import Real
+from typing import Any
 
 from text_classifier.classifier import (
     InferenceError,
@@ -22,7 +21,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--labels",
         nargs="+",
-        help="Two or more candidate labels, separated by commas or arguments.",
+        help=(
+            "Two or more candidate labels, separated by commas or arguments. "
+            "Commas always separate candidate labels, so a label cannot "
+            "contain a comma."
+        ),
     )
     parser.add_argument(
         "--multi-label",
@@ -81,64 +84,19 @@ def prompt_for_missing_labels(raw_labels: Sequence[str] | None) -> list[str]:
     return parse_candidate_labels([raw_input])
 
 
-def format_result(review: str, result: dict[str, object]) -> str:
-    """Validate and format a classification result for terminal output."""
-    missing_keys = [
-        key for key in ("sequence", "labels", "scores")
-        if key not in result
-    ]
-    if missing_keys:
-        raise ValueError(
-            "Classifier returned an invalid result: missing "
-            + ", ".join(missing_keys)
-        )
+def format_result(review: str, result: dict[str, Any]) -> str:
+    """Format a classification result for terminal output.
 
-    sequence = result["sequence"]
-    labels = result["labels"]
-    scores = result["scores"]
+    Args:
+        review: The review text as supplied by the user.
+        result: A result returned by ``ZeroShotTextClassifier.classify()``,
+            which validates the labels and scores before returning them.
 
-    if not isinstance(sequence, str):
-        raise ValueError("Classifier returned an invalid sequence: expected a string")
-
-    if not isinstance(labels, list):
-        raise ValueError("Classifier returned invalid labels: expected a list")
-    if not labels:
-        raise ValueError("Classifier returned invalid labels: list must not be empty")
-
-    if not isinstance(scores, list):
-        raise ValueError("Classifier returned invalid scores: expected a list")
-    if not scores:
-        raise ValueError("Classifier returned invalid scores: list must not be empty")
-
-    if len(labels) != len(scores):
-        raise ValueError("Classifier returned mismatched label and score counts")
-
-    for label in labels:
-        if not isinstance(label, str) or not label.strip():
-            raise ValueError(
-                "Classifier returned an invalid label: every label must be a non-empty string"
-            )
-
-    numeric_scores: list[float] = []
-    for score in scores:
-        if isinstance(score, bool) or not isinstance(score, Real):
-            raise ValueError(
-                "Classifier returned an invalid score: every score must be numeric"
-            )
-        try:
-            numeric_score = float(score)
-        except (OverflowError, TypeError) as exc:
-            raise ValueError(
-                "Classifier returned an invalid score: every score must be finite"
-            ) from exc
-        if not math.isfinite(numeric_score):
-            raise ValueError(
-                "Classifier returned an invalid score: every score must be finite"
-            )
-        numeric_scores.append(numeric_score)
-
-    lines = ["Original review:", sequence, "", "Predicted labels:"]
-    for label, score in zip(labels, numeric_scores):
+    Returns:
+        The supplied review followed by the ranked labels and their scores.
+    """
+    lines = ["Original review:", review, "", "Predicted labels:"]
+    for label, score in zip(result["labels"], result["scores"]):
         lines.append(f"- {label}: {score:.4f}")
     return "\n".join(lines)
 
@@ -178,9 +136,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (TypeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-    except (KeyboardInterrupt, EOFError):
+    except KeyboardInterrupt:
         print("\nOperation cancelled by the user.", file=sys.stderr)
-        return 3
+        return 130
+    except EOFError:
+        print("Error: no input provided", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

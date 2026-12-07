@@ -61,19 +61,6 @@ def evaluate_sentiment(
                 CANDIDATE_LABELS,
                 multi_label=False,
             )
-
-            if "labels" not in result or "scores" not in result:
-                raise ValueError("Classifier result is missing labels or scores")
-
-            labels = result["labels"]
-            scores = result["scores"]
-
-            if not isinstance(labels, list) or not isinstance(scores, list):
-                raise ValueError("Classifier result labels and scores must be lists")
-            if not labels or not scores:
-                raise ValueError("Classifier result lists must not be empty")
-            if len(labels) != len(scores):
-                raise ValueError("Classifier result labels and scores must have equal lengths")
         except (InferenceError, TypeError, ValueError) as exc:
             print(
                 f"Evaluation stopped: unable to classify review: {exc}",

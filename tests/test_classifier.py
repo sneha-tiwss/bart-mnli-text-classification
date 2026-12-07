@@ -4,10 +4,13 @@ from unittest.mock import Mock, patch
 import pytest
 
 from text_classifier.classifier import (
+    DEFAULT_MODEL_REVISION,
     InferenceError,
     ModelLoadError,
     ZeroShotTextClassifier,
 )
+
+EXPECTED_REVISION = "d7645e127eaf1aefc7862fd59a17a5aa8558b8ce"
 
 
 @patch("text_classifier.classifier.pipeline")
@@ -22,6 +25,7 @@ def test_default_model_initialization(mock_pipeline):
     mock_pipeline.assert_called_once_with(
         "zero-shot-classification",
         model="facebook/bart-large-mnli",
+        revision=EXPECTED_REVISION,
         device=-1,
     )
 
@@ -38,7 +42,66 @@ def test_custom_model_initialization(mock_pipeline):
     mock_pipeline.assert_called_once_with(
         "zero-shot-classification",
         model="custom/model",
+        revision=None,
         device=-1,
+    )
+
+
+def test_default_revision_constant_is_exact_full_commit_hash():
+    assert DEFAULT_MODEL_REVISION == EXPECTED_REVISION
+    assert len(DEFAULT_MODEL_REVISION) == 40
+    assert all(char in "0123456789abcdef" for char in DEFAULT_MODEL_REVISION)
+
+
+@patch("text_classifier.classifier.pipeline")
+def test_default_model_is_pinned_to_default_revision(mock_pipeline):
+    classifier = ZeroShotTextClassifier()
+
+    assert classifier.revision == EXPECTED_REVISION
+    assert mock_pipeline.call_args.kwargs["revision"] == EXPECTED_REVISION
+
+
+@patch("text_classifier.classifier.pipeline")
+def test_custom_model_does_not_inherit_default_revision(mock_pipeline):
+    classifier = ZeroShotTextClassifier(model_name="custom/model")
+
+    assert classifier.revision is None
+    assert mock_pipeline.call_args.kwargs["revision"] is None
+
+
+@patch("text_classifier.classifier.pipeline")
+@pytest.mark.parametrize("model_name", ["facebook/bart-large-mnli", "custom/model"])
+def test_explicit_revision_overrides_default(mock_pipeline, model_name):
+    classifier = ZeroShotTextClassifier(model_name=model_name, revision="main")
+
+    assert classifier.revision == "main"
+    assert mock_pipeline.call_args.kwargs["revision"] == "main"
+
+
+@patch("text_classifier.classifier.pipeline")
+def test_model_loading_failure_message_includes_revision(mock_pipeline):
+    original_error = OSError("revision not found")
+    mock_pipeline.side_effect = original_error
+
+    with pytest.raises(ModelLoadError) as exc_info:
+        ZeroShotTextClassifier()
+
+    assert str(exc_info.value) == (
+        "Failed to load zero-shot classification model "
+        f"'facebook/bart-large-mnli' at revision '{EXPECTED_REVISION}'"
+    )
+    assert exc_info.value.__cause__ is original_error
+
+
+@patch("text_classifier.classifier.pipeline")
+def test_model_loading_failure_message_omits_revision_when_unpinned(mock_pipeline):
+    mock_pipeline.side_effect = OSError("model files unavailable")
+
+    with pytest.raises(ModelLoadError) as exc_info:
+        ZeroShotTextClassifier(model_name="custom/model")
+
+    assert str(exc_info.value) == (
+        "Failed to load zero-shot classification model 'custom/model'"
     )
 
 
@@ -173,9 +236,14 @@ def test_empty_or_whitespace_only_labels(candidate_labels):
 
 @pytest.mark.parametrize(
     "candidate_labels",
-    [["quality", "quality"], ["quality", "  quality  "]],
+    [
+        ["quality", "quality"],
+        ["quality", "  quality  "],
+        ["Quality", "quality"],
+        ["Quality", " QUALITY "],
+    ],
 )
-def test_duplicate_labels_after_trimming(candidate_labels):
+def test_duplicate_labels_after_trimming_and_ignoring_case(candidate_labels):
     with pytest.raises(ValueError, match="duplicates"):
         ZeroShotTextClassifier.__new__(ZeroShotTextClassifier).classify(
             "Text",
@@ -192,24 +260,42 @@ def test_non_string_candidate_label_type():
 
 
 @patch("text_classifier.classifier.pipeline")
-def test_original_label_wording_is_preserved(mock_pipeline):
+def test_labels_are_trimmed_before_inference_and_in_result(mock_pipeline):
     pipeline_instance = Mock()
     pipeline_instance.return_value = {
         "sequence": "Text",
-        "labels": ["  Billing  ", "Refund"],
+        "labels": ["Billing", "Refund"],
         "scores": [0.65, 0.35],
     }
     mock_pipeline.return_value = pipeline_instance
 
-    labels = ["  Billing  ", "Refund"]
-    result = ZeroShotTextClassifier().classify("Text", labels)
+    result = ZeroShotTextClassifier().classify("Text", [" Billing ", "Refund"])
 
     pipeline_instance.assert_called_once_with(
         "Text",
-        candidate_labels=labels,
+        candidate_labels=["Billing", "Refund"],
         multi_label=False,
     )
-    assert result["labels"] == ["  Billing  ", "Refund"]
+    assert result["labels"] == ["Billing", "Refund"]
+
+
+@patch("text_classifier.classifier.pipeline")
+def test_label_capitalization_is_preserved(mock_pipeline):
+    pipeline_instance = Mock()
+    pipeline_instance.return_value = {
+        "sequence": "Text",
+        "labels": ["Battery", "Delivery"],
+        "scores": [0.7, 0.3],
+    }
+    mock_pipeline.return_value = pipeline_instance
+
+    result = ZeroShotTextClassifier().classify("Text", ["Battery", "Delivery"])
+
+    assert pipeline_instance.call_args.kwargs["candidate_labels"] == [
+        "Battery",
+        "Delivery",
+    ]
+    assert result["labels"] == ["Battery", "Delivery"]
 
 
 @patch("text_classifier.classifier.pipeline")
@@ -352,7 +438,7 @@ def test_pipeline_result_valid_output(mock_pipeline):
     pipeline_instance = Mock()
     pipeline_instance.return_value = {
         "sequence": "Text",
-        "labels": ["  Billing  ", "Refund"],
+        "labels": ["Billing", "Refund"],
         "scores": [0.65, 0.35],
     }
     mock_pipeline.return_value = pipeline_instance
@@ -361,9 +447,52 @@ def test_pipeline_result_valid_output(mock_pipeline):
 
     assert result == {
         "sequence": "Text",
-        "labels": ["  Billing  ", "Refund"],
+        "labels": ["Billing", "Refund"],
         "scores": [0.65, 0.35],
     }
+
+
+@patch("text_classifier.classifier.pipeline")
+def test_pipeline_result_reordered_labels_are_valid(mock_pipeline):
+    pipeline_instance = Mock()
+    pipeline_instance.return_value = {
+        "sequence": "Text",
+        "labels": ["C", "A", "B"],
+        "scores": [0.5, 0.3, 0.2],
+    }
+    mock_pipeline.return_value = pipeline_instance
+
+    result = ZeroShotTextClassifier().classify("Text", ["A", "B", "C"])
+
+    assert result["labels"] == ["C", "A", "B"]
+    assert result["scores"] == [0.5, 0.3, 0.2]
+
+
+@patch("text_classifier.classifier.pipeline")
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ["A", "Unexpected"],
+        ["A", "A"],
+        ["A", "b"],
+        ["A", " B "],
+    ],
+    ids=["unexpected", "missing-duplicated", "substituted-case", "substituted-padding"],
+)
+def test_pipeline_result_labels_must_match_requested_labels(mock_pipeline, labels):
+    pipeline_instance = Mock()
+    pipeline_instance.return_value = {
+        "sequence": "Text",
+        "labels": labels,
+        "scores": [0.6, 0.4],
+    }
+    mock_pipeline.return_value = pipeline_instance
+
+    with pytest.raises(
+        InferenceError,
+        match="labels must match the requested candidate labels",
+    ):
+        ZeroShotTextClassifier().classify("Text", ["A", "B"])
 
 
 @patch("text_classifier.classifier.pipeline")

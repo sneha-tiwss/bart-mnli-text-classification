@@ -12,7 +12,8 @@ Users can provide their own candidate labels without task-specific model trainin
 - Uses CPU inference explicitly.
 - Preprocesses review text and normalizes unnecessary whitespace.
 - Validates text input and candidate labels.
-- Rejects duplicate candidate labels after surrounding whitespace is trimmed.
+- Trims surrounding whitespace from candidate labels before inference, preserving their capitalization.
+- Rejects duplicate candidate labels, ignoring surrounding whitespace and letter case.
 - Supports both single-label and multi-label classification.
 - Returns pipeline-ranked labels and their model scores.
 - Provides clear custom exceptions for model-loading and inference failures.
@@ -46,6 +47,7 @@ bart-mnli-text-classification/
 │   └── evaluate_sentiment_hypotheses.py
 ├── main.py
 ├── requirements.txt
+├── requirements-dev.txt
 └── README.md
 ```
 
@@ -53,7 +55,18 @@ The `main.py` CLI accepts review text and custom candidate labels as command-lin
 
 ## Installation
 
-Python 3.10 or newer is recommended.
+### Tested environment
+
+The project was tested with Python 3.10.12 on Linux x86_64. Python 3.10 is the minimum version because the code uses Python 3.10 type-hint syntax. Other Python versions and operating systems have not been tested.
+
+PyTorch 2.5.1 wheel availability varies by platform and Python version. For example, PyTorch 2.5.1 does not publish wheels for Intel-based macOS or for Python 3.14. Check the [PyTorch installation page](https://pytorch.org/get-started/locally/) for your platform before installing.
+
+The dependency files are:
+
+- `requirements.txt`: runtime dependencies (`torch`, `transformers`).
+- `requirements-dev.txt`: runtime dependencies plus `pytest` for running the test suite.
+
+### Steps
 
 Create and activate a virtual environment:
 
@@ -68,10 +81,18 @@ Install the CPU-only PyTorch build first:
 python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1
 ```
 
-Then install the remaining pinned requirements. This preserves the already-installed CPU-only PyTorch build:
+Then install the remaining pinned requirements. Installing PyTorch first preserves the CPU-only build, because `torch==2.5.1` in the requirements files is already satisfied by it.
+
+To run the classifier only, install the runtime requirements:
 
 ```bash
 python -m pip install -r requirements.txt
+```
+
+To also run the test suite, install the development requirements instead (they include the runtime requirements):
+
+```bash
+python -m pip install -r requirements-dev.txt
 ```
 
 ## Quick Start
@@ -82,7 +103,7 @@ Run the CLI with custom candidate labels:
 python main.py --text "The phone battery drains quickly after a full charge." --labels "Battery and Performance,Delivery Issues,Customer Service"
 ```
 
-Run the test suite:
+Run the test suite (requires `requirements-dev.txt` to be installed, as described in Installation):
 
 ```bash
 python -m pytest -v
@@ -120,7 +141,7 @@ print(result["scores"])
 The returned dictionary contains these explicitly named keys:
 
 - `"sequence"`: the preprocessed input text.
-- `"labels"`: candidate labels ranked in descending pipeline score order.
+- `"labels"`: the trimmed candidate labels, each exactly once, ranked in descending pipeline score order.
 - `"scores"`: model scores corresponding to each ranked label.
 
 Set `multi_label=True` when candidate labels may apply independently rather than as mutually exclusive categories.
@@ -137,16 +158,16 @@ The `main.py` CLI accepts review text and custom candidate labels interactively 
 
 ## CLI Output
 
-A command produces formatted ranked output. The following scores are illustrative, not benchmark results:
+Running the Quick Start command produced the following output in the tested environment (CPU, `torch==2.5.1`, `transformers==4.46.3`). Scores may differ slightly across library versions, hardware, or model revisions, and are not benchmark results:
 
 ```text
 Original review:
-The phone battery drains very quickly after a full charge.
+The phone battery drains quickly after a full charge.
 
 Predicted labels:
-- Battery and Performance: 0.8832
-- Delivery Issues: 0.0819
-- Customer Service: 0.0349
+- Battery and Performance: 0.8899
+- Delivery Issues: 0.0772
+- Customer Service: 0.0328
 ```
 
 ## Evaluation
@@ -159,13 +180,29 @@ The project includes small, illustrative evaluation scripts. Each experiment use
 
 These values demonstrate how candidate-label design can affect zero-shot predictions on the included examples only. They do not establish production accuracy or a statistically reliable benchmark.
 
+Run the evaluation scripts as modules from the project root, so that the `text_classifier` package can be imported:
+
+```bash
+python -m examples.evaluate_classifier
+python -m examples.evaluate_sentiment
+python -m examples.evaluate_sentiment_hypotheses
+```
+
+Running a script by file path (for example, `python examples/evaluate_classifier.py`) is not supported and fails with `ModuleNotFoundError: No module named 'text_classifier'`.
+
 ## Limitations
 
-- Pipeline scores are relative to the supplied candidate labels and are not calibrated probabilities.
+- Pipeline scores are not calibrated probabilities. In single-label mode (the default), scores are normalized across the supplied candidate labels and sum to approximately 1. In multi-label mode, each label is scored independently, so the scores do not sum to 1.
 - Candidate-label wording and description quality can significantly affect predictions.
 - The evaluations contain only six manually written examples per experiment and are not reliable production benchmarks.
 - CPU inference can be slower than GPU inference.
 - The model requires external weights; model-loading or inference may fail without network access or sufficient cached/downloaded model files.
+- The model was trained on English-language NLI data (MultiNLI), and this project has only been evaluated on English reviews. Predictions for other languages are not reliable.
+- The first real run downloads the model from Hugging Face; the cached model files take approximately 1.6 GB of disk space.
+- Loading the model and classifying one review used about 1.7 GB of peak memory (RAM) in the tested CPU environment.
+- Long inputs may be truncated by the model tokenizer: BART supports at most 1,024 token positions, and text beyond that limit is silently dropped, which can make predictions unreliable.
+- Multi-label mode (`--multi-label` or `multi_label=True`) does not apply a threshold or decide automatically which labels apply; users must choose their own threshold.
+- The CLI splits every `--labels` value on commas, so a single label that contains a comma (for example, `"Price, value"`) becomes two separate labels.
 
 ## Future Improvements
 
@@ -173,3 +210,13 @@ These values demonstrate how candidate-label design can affect zero-shot predict
 - Add performance benchmarking and runtime comparison.
 - Add more robust evaluation metrics, such as precision, recall, confusion matrices, and macro or weighted averages.
 - Enhance the command-line interface with additional configuration options and more flexible input/output handling.
+
+## Acknowledgements / Third-party References
+
+This project uses third-party models, research, and software. It does not include or redistribute model weights; they are downloaded from Hugging Face at runtime.
+
+- **Model:** [`facebook/bart-large-mnli`](https://huggingface.co/facebook/bart-large-mnli), published by Meta AI (formerly Facebook AI) on Hugging Face. The Hugging Face model card lists the model's license as MIT. That license applies to the model, not to this project's source code.
+- **BART:** Lewis et al. (2019). *BART: Denoising Sequence-to-Sequence Pre-training for Natural Language Generation, Translation, and Comprehension.* [arXiv:1910.13461](https://arxiv.org/abs/1910.13461)
+- **MultiNLI (training data for the model):** Williams et al. (2018). *A Broad-Coverage Challenge Corpus for Sentence Understanding through Inference.* [arXiv:1704.05426](https://arxiv.org/abs/1704.05426)
+- **NLI-based zero-shot classification:** Yin et al. (2019). *Benchmarking Zero-shot Text Classification: Datasets, Evaluation and Entailment Approach.* [arXiv:1909.00161](https://arxiv.org/abs/1909.00161)
+- **Hugging Face Transformers:** the [`transformers`](https://github.com/huggingface/transformers) library provides the zero-shot classification pipeline used for model loading and inference.

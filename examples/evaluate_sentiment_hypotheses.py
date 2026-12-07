@@ -1,8 +1,6 @@
 """Controlled experiment using descriptive sentiment hypotheses with BART-MNLI."""
 
-import math
 import sys
-from numbers import Real
 from typing import Any
 
 from text_classifier.classifier import (
@@ -72,58 +70,11 @@ def evaluate_sentiment_hypotheses(
 
     for review, expected_sentiment in EVALUATION_DATA:
         try:
-            result: Any = classifier.classify(
+            result: dict[str, Any] = classifier.classify(
                 review,
                 CANDIDATE_LABELS,
                 multi_label=False,
             )
-
-            if not isinstance(result, dict):
-                raise ValueError("Classifier result must be a dictionary")
-
-            missing_keys = [
-                key for key in ("sequence", "labels", "scores")
-                if key not in result
-            ]
-            if missing_keys:
-                raise ValueError(
-                    "Classifier result is missing required key(s): "
-                    + ", ".join(missing_keys)
-                )
-
-            if not isinstance(result["sequence"], str):
-                raise ValueError("Classifier result sequence must be a string")
-
-            labels = result["labels"]
-            scores = result["scores"]
-
-            if not isinstance(labels, list) or not isinstance(scores, list):
-                raise ValueError("Classifier result labels and scores must be lists")
-            if not labels or not scores:
-                raise ValueError("Classifier result lists must not be empty")
-            if len(labels) != len(scores):
-                raise ValueError(
-                    "Classifier result labels and scores must have equal lengths"
-                )
-
-            predicted_descriptive_label = labels[0]
-            if predicted_descriptive_label not in LABEL_TO_SENTIMENT:
-                raise ValueError(
-                    "Unexpected predicted label: "
-                    f"{predicted_descriptive_label!r}"
-                )
-
-            predicted_sentiment = LABEL_TO_SENTIMENT[predicted_descriptive_label]
-
-            top_score = scores[0]
-            if isinstance(top_score, bool) or not isinstance(top_score, Real):
-                raise ValueError("Classifier result top score must be numeric")
-            try:
-                top_score = float(top_score)
-            except (OverflowError, TypeError) as exc:
-                raise ValueError("Classifier result top score must be finite") from exc
-            if not math.isfinite(top_score):
-                raise ValueError("Classifier result top score must be finite")
         except (InferenceError, TypeError, ValueError) as exc:
             print(
                 f"Evaluation stopped: unable to classify review: {exc}",
@@ -131,6 +82,10 @@ def evaluate_sentiment_hypotheses(
             )
             return correct, total, correct / total if total else 0.0
 
+        # classify() guarantees that the returned labels are exactly the
+        # candidate labels, so the top label is always a key of this mapping.
+        predicted_sentiment = LABEL_TO_SENTIMENT[result["labels"][0]]
+        top_score = result["scores"][0]
         matched = predicted_sentiment == expected_sentiment
 
         if matched:
