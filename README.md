@@ -111,7 +111,11 @@ python -m pytest -v
 
 ## Model Requirements
 
-The `facebook/bart-large-mnli` model weights are downloaded from Hugging Face on first real inference if they are not already cached. Unit tests use mocked pipeline responses, so they do not load or download the real model.
+The `facebook/bart-large-mnli` model weights are downloaded from Hugging Face when `ZeroShotTextClassifier` is first created, if they are not already cached. Unit tests use mocked pipeline responses, so they do not load or download the real model.
+
+For reproducibility, the default model is pinned to Hugging Face commit `d7645e127eaf1aefc7862fd59a17a5aa8558b8ce` (`DEFAULT_MODEL_REVISION` in `text_classifier/classifier.py`). Passing `revision=` explicitly overrides this default. Custom model names are not pinned automatically: unless `revision=` is given, they use the Hugging Face Hub's default branch.
+
+Once the pinned model is in the local Hugging Face cache, setting `HF_HUB_OFFLINE=1` lets the classifier run without network access. Offline mode cannot download missing files, so with an empty cache, model loading fails with a `ModelLoadError`.
 
 ## Usage
 
@@ -120,7 +124,7 @@ from text_classifier.classifier import ZeroShotTextClassifier
 
 classifier = ZeroShotTextClassifier()
 
-review = "The phone battery drains very quickly, even after a full charge."
+review = "The phone battery drains quickly after a full charge."
 candidate_labels = [
     "Battery and Performance",
     "Delivery Issues",
@@ -143,6 +147,8 @@ The returned dictionary contains these explicitly named keys:
 - `"sequence"`: the preprocessed input text.
 - `"labels"`: the trimmed candidate labels, each exactly once, ranked in descending pipeline score order.
 - `"scores"`: model scores corresponding to each ranked label.
+
+This example uses the same review and labels as the Quick Start command, so it returns the same ranked labels and scores shown in [CLI Output](#cli-output).
 
 Set `multi_label=True` when candidate labels may apply independently rather than as mutually exclusive categories.
 
@@ -178,6 +184,8 @@ The project includes small, illustrative evaluation scripts. Each experiment use
 - Short sentiment labels with `examples/evaluate_sentiment.py`: 4/6 correct, 66.67% accuracy.
 - Descriptive sentiment hypotheses with `examples/evaluate_sentiment_hypotheses.py`: 6/6 correct, 100% accuracy.
 
+The descriptive sentiment hypotheses are passed as candidate labels, so the pipeline also inserts them into its default template, `"This example is {}."`. For example, the model sees "This example is The customer is satisfied with the product or service.." rather than the hypothesis sentence alone. The 6/6 result was obtained with this template.
+
 These values demonstrate how candidate-label design can affect zero-shot predictions on the included examples only. They do not establish production accuracy or a statistically reliable benchmark.
 
 Run the evaluation scripts as modules from the project root, so that the `text_classifier` package can be imported:
@@ -194,13 +202,14 @@ Running a script by file path (for example, `python examples/evaluate_classifier
 
 - Pipeline scores are not calibrated probabilities. In single-label mode (the default), scores are normalized across the supplied candidate labels and sum to approximately 1. In multi-label mode, each label is scored independently, so the scores do not sum to 1.
 - Candidate-label wording and description quality can significantly affect predictions.
+- The Hugging Face pipeline does not compare the review with each label directly: it inserts every candidate label into its default hypothesis template, `"This example is {}."`. This project does not change that template, so long or descriptive labels can produce awkward hypothesis sentences.
 - The evaluations contain only six manually written examples per experiment and are not reliable production benchmarks.
 - CPU inference can be slower than GPU inference.
 - The model requires external weights; model-loading or inference may fail without network access or sufficient cached/downloaded model files.
 - The model was trained on English-language NLI data (MultiNLI), and this project has only been evaluated on English reviews. Predictions for other languages are not reliable.
 - The first real run downloads the model from Hugging Face; the cached model files take approximately 1.6 GB of disk space.
 - Loading the model and classifying one review used about 1.7 GB of peak memory (RAM) in the tested CPU environment.
-- Long inputs may be truncated by the model tokenizer: BART supports at most 1,024 token positions, and text beyond that limit is silently dropped, which can make predictions unreliable.
+- Long inputs may be truncated: BART supports at most 1,024 token positions, and this limit covers the review and the hypothesis sentence together. When an input is too long, only the review is truncated; the text beyond the limit is dropped without a warning, which can make predictions unreliable.
 - Multi-label mode (`--multi-label` or `multi_label=True`) does not apply a threshold or decide automatically which labels apply; users must choose their own threshold.
 - The CLI splits every `--labels` value on commas, so a single label that contains a comma (for example, `"Price, value"`) becomes two separate labels.
 
